@@ -8,6 +8,7 @@ public class GameOverManager : MonoBehaviour
     void Start()
     {
         int finalScore = PlayerPrefs.GetInt("score", 0);
+        
         scoreText.text = "Score: " + finalScore;
     }
 }

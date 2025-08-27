@@ -9,98 +9,142 @@ public class GameManager : MonoBehaviour
     public static GameManager Instance { get; private set; }
 
     [Header("Scene Refs")]
-    [SerializeField] private Transform cardsParent;       // tvoj "Cards" GameObject (container)
-    [SerializeField] private TextMeshProUGUI timerText;   // "Timer : 00:00"
-    [SerializeField] private TextMeshProUGUI scoreText;   // "Score: xxxx"
+    [SerializeField] private Transform cardsParent;
+    [SerializeField] private TextMeshProUGUI timerText;
+    [SerializeField] private TextMeshProUGUI scoreText;
+
 
     [Header("Faces (10 unikatnih spriteova za parove)")]
-    [SerializeField] private List<Sprite> faceSprites = new List<Sprite>(); // drag & drop 10 različitih
+    [SerializeField] private List<Sprite> faceSprites = new List<Sprite>();
+
 
     [Header("Settings")]
-    [SerializeField] private float hideDelay = 0.8f;  // koliko čekati prije skrivanja kad nije par
+    [SerializeField] private float hideDelay = 0.8f;
+    [SerializeField] private AudioClip winSound;
 
-    private List<Card> cards = new List<Card>();
+
+    private readonly List<Card> cards = new List<Card>();
     private Card first, second;
     private bool inputLocked;
-    private int moves;              // broj okretanja u pokušajima (svaka 2 klika = 1 move)
-    private int matchedPairs;       // broj pogođenih parova
-    private float time;             // vrijeme u sekundama
+    private int moves;
+    private int matchedPairs;
     private bool timerRunning;
+    private int pairsTarget;
+    private bool isCountdown;
+    private int timeLimitSec;
+    private float time;
+    private float elapsed;
 
-    private void Awake()
+    private void Awake ()
     {
-        if (Instance != null && Instance != this) { Destroy(gameObject); return; }
+        if (Instance != null && Instance != this)
+        {
+            Destroy(gameObject); return;
+        }
+
         Instance = this;
+
+        //UČITAVANJE GAME MODA
+        (pairsTarget, isCountdown, timeLimitSec) = GameModeConfig.Get();
     }
 
-    private void Start()
+    private void Start ()
     {
-        // pokupi sve karte iz containera
         cards.Clear();
+
         if (cardsParent == null)
             cardsParent = GameObject.Find("Cards")?.transform;
-
+            
         if (cardsParent != null)
             cards.AddRange(cardsParent.GetComponentsInChildren<Card>(true));
 
-        // minimalna provjera
-        int pairsNeeded = cards.Count / 2;
-        if (faceSprites.Count < pairsNeeded)
-        {
-            Debug.LogError($"Nedovoljno faceSprites! Treba {pairsNeeded}, a ima {faceSprites.Count}.");
-        }
+        var deck = BuildShuffledDeck(pairsTarget);
 
-        // složi deck parova i nasumično rasporedi
-        var deck = BuildShuffledDeck(pairsNeeded);
+        int needed = pairsTarget * 2;
+
         for (int i = 0; i < cards.Count; i++)
         {
+            bool shouldBeActive = i < needed;
+
+            cards[i].gameObject.SetActive(shouldBeActive);
+
+            if (!shouldBeActive)
+                continue;
+
             Sprite face = deck[i].sprite;
-            int    pid  = deck[i].pairId;
+
+            int pid = deck[i].pairId;
+
             cards[i].Setup(face, pid);
         }
 
-        // reset UI
+        //RESET UI I TIMERA
         moves = 0;
         matchedPairs = 0;
         timerRunning = false;
-        time = 0f;
+        elapsed = 0f;
+        time = isCountdown ? timeLimitSec : 0f;
+
         UpdateUI();
     }
 
-    private void Update()
+    private void Update ()
     {
-        if (timerRunning)
+        if (!timerRunning)
+            return;
+
+        if (isCountdown)
+        {
+            elapsed += Time.deltaTime;
+            time -= Time.deltaTime;
+
+            if (time <= 0f)
+            {
+                time = 0f;
+                timerRunning = false;
+
+                EndGame(win: false);
+                
+                return;
+            }
+        }
+        else
         {
             time += Time.deltaTime;
-            UpdateUI();
         }
+
+        UpdateUI();
     }
 
-    private void UpdateUI()
+    private void UpdateUI ()
     {
-        // Score prikaz – ovdje koristimo broj poteza (moves). Možeš promijeniti po želji.
-        if (scoreText) scoreText.text = $"Score: {moves}";
+        if (scoreText)
+            scoreText.text = $"Score: {moves}";
+
         if (timerText)
         {
             int t = Mathf.FloorToInt(time);
             int minutes = t / 60;
             int seconds = t % 60;
+
             timerText.text = $"Timer : {minutes:00}:{seconds:00}";
         }
     }
 
-    // poziva Card kad je kliknuta
-    public void OnCardClicked(Card card)
+    //CARD CLICK
+    public void OnCardClicked (Card card)
     {
-        if (inputLocked) return;
+        if (inputLocked)
+            return;
 
-        if (!timerRunning)
+        if (!timerRunning) 
             timerRunning = true;
 
         if (first == null)
         {
             first = card;
             first.Reveal();
+
             return;
         }
 
@@ -111,7 +155,7 @@ public class GameManager : MonoBehaviour
             second = card;
             second.Reveal();
 
-            // imamo dvije -> to je jedan potez
+            // potez
             moves++;
             UpdateUI();
 
@@ -120,32 +164,34 @@ public class GameManager : MonoBehaviour
             {
                 first.LockMatch();
                 second.LockMatch();
+
                 matchedPairs++;
 
                 first = null;
                 second = null;
 
-                // win?
-                if (matchedPairs >= cards.Count / 2)
+                if (matchedPairs >= pairsTarget)
                 {
                     timerRunning = false;
-                    SaveResultAndEnd();
+                    EndGame(win: true);
                 }
             }
             else
             {
-                // nisu par -> sakrij nakon kratkog delay-a
                 StartCoroutine(HideBothAfterDelay());
+
+                first.MissFeedback();
+                second.MissFeedback();
             }
         }
     }
 
-    private IEnumerator HideBothAfterDelay()
+    private IEnumerator HideBothAfterDelay ()
     {
         inputLocked = true;
         yield return new WaitForSeconds(hideDelay);
 
-        if (first != null)  first.Hide();
+        if (first != null) first.Hide();
         if (second != null) second.Hide();
 
         first = null;
@@ -153,25 +199,40 @@ public class GameManager : MonoBehaviour
         inputLocked = false;
     }
 
-    private void SaveResultAndEnd()
+    private void EndGame (bool win)
     {
-        // Spremi rezultat za EndScene
-        GameResult.Moves = moves;
-        GameResult.TimeSeconds = Mathf.FloorToInt(time);
+        int timeForSave = isCountdown
+            ? Mathf.FloorToInt(elapsed)          
+            : Mathf.FloorToInt(time);            
 
-        // Možeš dodati i “bolji score = manje poteza + manje vremena” po želji
+        GameResult.Moves = moves;
+        GameResult.TimeSeconds = timeForSave;
+
+        Leaderboard.AddResult(GameResult.Moves, GameResult.TimeSeconds);
+
+        if (win && winSound != null)
+        {
+            var go = new GameObject("WinSFX");
+            DontDestroyOnLoad(go);
+
+            var src = go.AddComponent<AudioSource>();
+            src.spatialBlend = 0f;
+            src.playOnAwake = false;
+            src.volume = 1f;
+            src.PlayOneShot(winSound);
+
+            Destroy(go, winSound.length);
+        }
+
         SceneManager.LoadScene("EndScene");
     }
 
-    // --- helperi ---
     private struct CardFace { public Sprite sprite; public int pairId; }
 
     private List<CardFace> BuildShuffledDeck(int pairs)
     {
-        // uzmi prvih 'pairs' spriteova (ili nasumično iz liste), dupliciraj, pa shuffle
         var pool = new List<Sprite>(faceSprites);
 
-        // Ako ima više od potrebnog, nasumično odaberemo 'pairs'
         if (pool.Count > pairs)
         {
             Shuffle(pool);
@@ -179,13 +240,16 @@ public class GameManager : MonoBehaviour
         }
 
         var deck = new List<CardFace>(pairs * 2);
+
         for (int i = 0; i < pairs; i++)
         {
             var s = pool[i];
             deck.Add(new CardFace { sprite = s, pairId = i });
             deck.Add(new CardFace { sprite = s, pairId = i });
         }
+
         Shuffle(deck);
+
         return deck;
     }
 
@@ -194,6 +258,7 @@ public class GameManager : MonoBehaviour
         for (int i = 0; i < list.Count; i++)
         {
             int j = Random.Range(i, list.Count);
+
             (list[i], list[j]) = (list[j], list[i]);
         }
     }
